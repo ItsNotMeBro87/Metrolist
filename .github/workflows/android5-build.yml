@@ -1,0 +1,156 @@
+name: Android 5 build
+
+# Run it from the Actions tab: "Android 5 build" -> "Run workflow".
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Which APK to build (debug is the safest first try)"
+        type: choice
+        options:
+          - debug
+          - release
+        default: debug
+      run_lint:
+        description: "Also run the Android 5 compatibility check (adds a few minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android5-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ inputs.build_type }} APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Apply the Android 5 patch
+        run: |
+          test -f android5.patch || { echo "android5.patch is missing from the repository root"; exit 1; }
+          git apply --whitespace=nowarn android5.patch
+          git status --short
+
+      - name: Create a debug signing key
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          chmod +x gradlew
+
+      # Some libraries declare a newer minimum Android than 5.0. Gradle then stops with a
+      # "minSdkVersion 21 cannot be smaller than version X" error that names the library.
+      # This step reads those errors, adds the libraries to tools:overrideLibrary in the
+      # manifest, and retries until the build passes or fails for a different reason.
+      - name: Build APK
+        env:
+          BUILD_TYPE: ${{ inputs.build_type }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys
+
+          manifest = pathlib.Path("app/src/main/AndroidManifest.xml")
+          variant = "Release" if os.environ["BUILD_TYPE"] == "release" else "Debug"
+          task = ":app:assembleFoss" + variant
+          overrides = []
+          full_log = open("build-log.txt", "w")
+
+          def write_overrides():
+              text = manifest.read_text()
+              tag = '<uses-sdk tools:overrideLibrary="%s" />' % ",".join(overrides)
+              if "<uses-sdk" in text:
+                  text = re.sub(r"<uses-sdk[^>]*/>", tag, text, count=1)
+              else:
+                  text = re.sub(r"(<manifest[^>]*>)",
+                                lambda m: m.group(1) + "\n\n    " + tag, text, count=1)
+              manifest.write_text(text)
+
+          def summary(lines):
+              path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if path:
+                  with open(path, "a") as f:
+                      f.write("\n".join(lines) + "\n")
+
+          for attempt in range(1, 41):
+              print(f"::group::Gradle attempt {attempt}: {task}", flush=True)
+              proc = subprocess.Popen(
+                  ["./gradlew", "--console=plain", "--warning-mode", "summary", task],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              lines = []
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  lines.append(line)
+                  full_log.write(line)
+              proc.wait()
+              print("::endgroup::", flush=True)
+              full_log.flush()
+              if proc.returncode == 0:
+                  summary(["### Build succeeded", f"Attempts: {attempt}",
+                           "Libraries forced to run on Android 5 (tools:overrideLibrary):",
+                           "```", "\n".join(overrides) or "(none needed)", "```"])
+                  sys.exit(0)
+              found = set()
+              for block in re.findall(r'tools:overrideLibrary="([^"]+)"', "".join(lines)):
+                  found.update(p.strip() for p in block.split(",") if p.strip())
+              new = sorted(found - set(overrides))
+              if not new:
+                  summary(["### Build failed",
+                           "Not a minSdk conflict. Download the `build-log` artifact and send it to Claude."])
+                  print("Build failed for a reason other than minSdk conflicts.")
+                  sys.exit(1)
+              overrides.extend(new)
+              print("Adding tools:overrideLibrary for: " + ", ".join(new), flush=True)
+              write_overrides()
+
+          print("Gave up after 40 attempts.")
+          sys.exit(1)
+          PY
+
+      - name: Android 5 compatibility check (lint)
+        if: ${{ inputs.run_lint }}
+        continue-on-error: true
+        run: ./gradlew --console=plain :app:lintFossDebug
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrolist-android5-${{ inputs.build_type }}
+          path: app/build/outputs/apk/foss/**/*.apk
+          if-no-files-found: error
+
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build-log.txt
+          if-no-files-found: ignore
+
+      - name: Upload the lint report
+        if: ${{ always() && inputs.run_lint }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-*
+          if-no-files-found: ignore
