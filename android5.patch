@@ -1,0 +1,263 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 0f331cf0e..c2c7e844b 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -38,7 +38,7 @@ android {
+ 
+     defaultConfig {
+         applicationId = applicationIdOverride ?: baseApplicationId
+-        minSdk = 26
++        minSdk = 21
+         targetSdk = 36
+         versionCode = 153
+         versionName = "13.7.0"
+@@ -122,6 +122,8 @@ android {
+             isShrinkResources = true
+             isCrunchPngs = false
+             isDebuggable = false
++            // Android 5 test build: sign with the debug key so the APK installs directly.
++            signingConfig = signingConfigs.getByName("debug")
+             proguardFiles(
+                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                 "proguard-rules.pro",
+@@ -187,7 +189,7 @@ android {
+ 
+     packaging {
+         jniLibs {
+-            useLegacyPackaging = false
++            useLegacyPackaging = true
+             keepDebugSymbols +=
+                 listOf(
+                     "**/libandroidx.graphics.path.so",
+diff --git a/app/src/main/kotlin/com/metrolist/music/App.kt b/app/src/main/kotlin/com/metrolist/music/App.kt
+index 0400f3777..374b0de3c 100644
+--- a/app/src/main/kotlin/com/metrolist/music/App.kt
++++ b/app/src/main/kotlin/com/metrolist/music/App.kt
+@@ -181,16 +181,18 @@ class App :
+ 
+         YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
+ 
+-        val channel =
+-            NotificationChannel(
+-                "updates",
+-                getString(R.string.update_channel_name),
+-                NotificationManager.IMPORTANCE_DEFAULT,
+-            ).apply {
+-                description = getString(R.string.update_channel_desc)
+-            }
+-        val nm = getSystemService(NotificationManager::class.java)
+-        nm.createNotificationChannel(channel)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
++            val channel =
++                NotificationChannel(
++                    "updates",
++                    getString(R.string.update_channel_name),
++                    NotificationManager.IMPORTANCE_DEFAULT,
++                ).apply {
++                    description = getString(R.string.update_channel_desc)
++                }
++            val nm = getSystemService(NotificationManager::class.java)
++            nm.createNotificationChannel(channel)
++        }
+     }
+ 
+     private fun observeSettingsChanges() {
+diff --git a/app/src/main/kotlin/com/metrolist/music/extensions/ContextExt.kt b/app/src/main/kotlin/com/metrolist/music/extensions/ContextExt.kt
+index 867c71112..c7e25e183 100644
+--- a/app/src/main/kotlin/com/metrolist/music/extensions/ContextExt.kt
++++ b/app/src/main/kotlin/com/metrolist/music/extensions/ContextExt.kt
+@@ -6,6 +6,7 @@
+ package com.metrolist.music.extensions
+ 
+ import android.content.Context
++import com.metrolist.music.utils.hasInternetCompat
+ import android.net.ConnectivityManager
+ import android.net.NetworkCapabilities
+ import com.metrolist.innertube.utils.parseCookieString
+@@ -30,6 +31,5 @@ fun Context.isUserLoggedIn(): Boolean {
+ 
+ fun Context.isInternetConnected(): Boolean {
+     val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+-    val networkCapabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+-    return networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
++    return connectivityManager.hasInternetCompat()
+ }
+diff --git a/app/src/main/kotlin/com/metrolist/music/listentogether/ListenTogetherClient.kt b/app/src/main/kotlin/com/metrolist/music/listentogether/ListenTogetherClient.kt
+index 6b9294f18..08304413e 100644
+--- a/app/src/main/kotlin/com/metrolist/music/listentogether/ListenTogetherClient.kt
++++ b/app/src/main/kotlin/com/metrolist/music/listentogether/ListenTogetherClient.kt
+@@ -885,6 +885,7 @@ class ListenTogetherClient
+         }
+ 
+         private fun ensureNotificationChannel() {
++            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
+             try {
+                 val nm = context.getSystemService(NotificationManager::class.java)
+                 val existing = nm?.getNotificationChannel(NOTIFICATION_CHANNEL_ID)
+diff --git a/app/src/main/kotlin/com/metrolist/music/playback/ExoDownloadService.kt b/app/src/main/kotlin/com/metrolist/music/playback/ExoDownloadService.kt
+index 2967525aa..4bda2761c 100644
+--- a/app/src/main/kotlin/com/metrolist/music/playback/ExoDownloadService.kt
++++ b/app/src/main/kotlin/com/metrolist/music/playback/ExoDownloadService.kt
+@@ -9,6 +9,7 @@ import android.app.Notification
+ import android.app.PendingIntent
+ import android.content.Intent
+ import android.graphics.drawable.Icon
++import android.os.Build
+ import androidx.media3.common.util.Util
+ import androidx.media3.exoplayer.offline.Download
+ import androidx.media3.exoplayer.offline.DownloadService
+@@ -61,6 +62,8 @@ class ExoDownloadService : DownloadService(
+                 notMetRequirements
+             )
+ 
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return progressNotification
++
+         val cancelAction =
+             Notification.Action.Builder(
+                 Icon.createWithResource(this, R.drawable.close),
+diff --git a/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt b/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
+index 09488a3fa..e9f2f574e 100644
+--- a/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
+@@ -577,8 +577,8 @@ class MusicService :
+             }
+         }
+ 
+-    private val audioDeviceCallback =
+-        object : AudioDeviceCallback() {
++    private val audioDeviceCallback: AudioDeviceCallback? =
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) null else object : AudioDeviceCallback() {
+             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                 super.onAudioDevicesAdded(addedDevices)
+                 val hasBluetooth =
+@@ -738,7 +738,7 @@ class MusicService :
+             }
+         registerReceiver(screenStateReceiver, screenStateFilter)
+ 
+-        audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
++        audioDeviceCallback?.let { audioManager.registerAudioDeviceCallback(it, null) }
+ 
+         audioQuality = startupPrefs!![AudioQualityKey]?.let { value ->
+             if (value == "VERY_HIGH") com.metrolist.music.constants.AudioQuality.HIGH
+@@ -4172,6 +4172,7 @@ class MusicService :
+         )
+ 
+     private fun ensureForegroundChannelExists() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+         val nm = getSystemService(NotificationManager::class.java)
+         nm?.createNotificationChannel(
+             NotificationChannel(
+@@ -4257,7 +4258,7 @@ class MusicService :
+             unregisterReceiver(screenStateReceiver)
+         } catch (e: Exception) {
+         }
+-        audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
++        audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+         castConnectionHandler?.release()
+         if (dataStore.get(PersistentQueueKey, true)) {
+             saveQueueToDisk()
+diff --git a/app/src/main/kotlin/com/metrolist/music/playback/alarm/MusicAlarmScheduler.kt b/app/src/main/kotlin/com/metrolist/music/playback/alarm/MusicAlarmScheduler.kt
+index f4ec1f39a..8ecd1ef82 100644
+--- a/app/src/main/kotlin/com/metrolist/music/playback/alarm/MusicAlarmScheduler.kt
++++ b/app/src/main/kotlin/com/metrolist/music/playback/alarm/MusicAlarmScheduler.kt
+@@ -10,11 +10,13 @@ import java.util.Calendar
+ 
+ object MusicAlarmScheduler {
+     fun scheduleFromPreferences(context: Context) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+         val alarms = MusicAlarmStore.loadBlocking(context)
+         scheduleAll(context, alarms)
+     }
+ 
+     fun scheduleAll(context: Context, alarms: List<MusicAlarmEntry>) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+         val knownAlarmIds = (MusicAlarmStore.loadBlocking(context).map { it.id } + alarms.map { it.id }).distinct()
+         knownAlarmIds.forEach { alarmId ->
+@@ -39,6 +41,7 @@ object MusicAlarmScheduler {
+     }
+ 
+     fun cancel(context: Context, alarmId: String) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+         alarmManager.cancel(alarmPendingIntent(context, alarmId))
+         alarmManager.cancel(legacyAlarmPendingIntent(context, alarmId))
+diff --git a/app/src/main/kotlin/com/metrolist/music/ui/screens/settings/AlarmSettings.kt b/app/src/main/kotlin/com/metrolist/music/ui/screens/settings/AlarmSettings.kt
+index 0934792d7..084bd71de 100644
+--- a/app/src/main/kotlin/com/metrolist/music/ui/screens/settings/AlarmSettings.kt
++++ b/app/src/main/kotlin/com/metrolist/music/ui/screens/settings/AlarmSettings.kt
+@@ -87,16 +87,17 @@ fun AlarmSettingsSection(showTitle: Boolean = true) {
+     var showEditor by remember { mutableStateOf(false) }
+     var editorTarget by remember { mutableStateOf<MusicAlarmEntry?>(null) }
+ 
+-    val alarmManager = context.getSystemService(AlarmManager::class.java)
++    val alarmManager = context.getSystemService(android.content.Context.ALARM_SERVICE) as? AlarmManager
+     val canScheduleExact =
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             alarmManager?.canScheduleExactAlarms() == true
+         } else {
+             true
+         }
+-    val powerManager = context.getSystemService(PowerManager::class.java)
++    val powerManager = context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+     val ignoringBatteryOptimization =
+-        powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
++        Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
++            powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+     val systemItems = buildList {
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExact) {
+             add(
+diff --git a/app/src/main/kotlin/com/metrolist/music/utils/Api21Compat.kt b/app/src/main/kotlin/com/metrolist/music/utils/Api21Compat.kt
+new file mode 100644
+index 000000000..f806237cf
+--- /dev/null
++++ b/app/src/main/kotlin/com/metrolist/music/utils/Api21Compat.kt
+@@ -0,0 +1,18 @@
++package com.metrolist.music.utils
++
++import android.net.ConnectivityManager
++import android.net.NetworkCapabilities
++import android.os.Build
++
++/**
++ * Whether the active network has internet access, safe on Android 5 (API 21).
++ * ConnectivityManager.activeNetwork only exists from API 23.
++ */
++@Suppress("DEPRECATION")
++fun ConnectivityManager.hasInternetCompat(): Boolean =
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++        getNetworkCapabilities(activeNetwork)
++            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
++    } else {
++        activeNetworkInfo?.isConnected == true
++    }
+diff --git a/app/src/main/kotlin/com/metrolist/music/utils/NetworkConnectivityObserver.kt b/app/src/main/kotlin/com/metrolist/music/utils/NetworkConnectivityObserver.kt
+index 38ce45961..bcc74d0a9 100644
+--- a/app/src/main/kotlin/com/metrolist/music/utils/NetworkConnectivityObserver.kt
++++ b/app/src/main/kotlin/com/metrolist/music/utils/NetworkConnectivityObserver.kt
+@@ -61,11 +61,7 @@ class NetworkConnectivityObserver(context: Context) {
+      */
+     fun isCurrentlyConnected(): Boolean {
+         return try {
+-            val activeNetwork = connectivityManager.activeNetwork
+-            val networkCapabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
+-            
+-            // Check if we have internet capability
+-            networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
++            connectivityManager.hasInternetCompat()
+         } catch (e: Exception) {
+             false
+         }
+diff --git a/innertube/build.gradle.kts b/innertube/build.gradle.kts
+index 178700a4a..219cd6274 100644
+--- a/innertube/build.gradle.kts
++++ b/innertube/build.gradle.kts
+@@ -8,7 +8,7 @@ android {
+     compileSdk = 37
+ 
+     defaultConfig {
+-        minSdk = 26
++        minSdk = 21
+     }
+ 
+     compileOptions {
