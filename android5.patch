@@ -151,10 +151,21 @@ index 2967525aa..4bda2761c 100644
              Notification.Action.Builder(
                  Icon.createWithResource(this, R.drawable.close),
 diff --git a/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt b/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
-index 09488a3fa..e9f2f574e 100644
+index 09488a3fa..90de0feaa 100644
 --- a/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
 +++ b/app/src/main/kotlin/com/metrolist/music/playback/MusicService.kt
-@@ -577,8 +577,8 @@ class MusicService :
+@@ -295,6 +295,10 @@ class MusicService :
+ 
+     private lateinit var audioManager: AudioManager
+     private var audioFocusRequest: AudioFocusRequest? = null
++
++    // Android 7 and older have no AudioFocusRequest (API 26): use the legacy listener there.
++    private val legacyAudioFocusListener =
++        AudioManager.OnAudioFocusChangeListener { focusChange -> handleAudioFocusChange(focusChange) }
+     private var lastAudioFocusState = AudioManager.AUDIOFOCUS_NONE
+     private var wasPlayingBeforeAudioFocusLoss = false
+     private var hasAudioFocus = false
+@@ -577,8 +581,8 @@ class MusicService :
              }
          }
  
@@ -165,7 +176,7 @@ index 09488a3fa..e9f2f574e 100644
              override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                  super.onAudioDevicesAdded(addedDevices)
                  val hasBluetooth =
-@@ -738,7 +738,7 @@ class MusicService :
+@@ -738,7 +742,7 @@ class MusicService :
              }
          registerReceiver(screenStateReceiver, screenStateFilter)
  
@@ -174,7 +185,45 @@ index 09488a3fa..e9f2f574e 100644
  
          audioQuality = startupPrefs!![AudioQualityKey]?.let { value ->
              if (value == "VERY_HIGH") com.metrolist.music.constants.AudioQuality.HIGH
-@@ -4172,6 +4172,7 @@ class MusicService :
+@@ -1357,6 +1361,7 @@ class MusicService :
+     }
+ 
+     private fun setupAudioFocusRequest() {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+         audioFocusRequest =
+             AudioFocusRequest
+                 .Builder(AudioManager.AUDIOFOCUS_GAIN)
+@@ -1441,6 +1446,17 @@ class MusicService :
+     private fun requestAudioFocus(): Boolean {
+         if (hasAudioFocus) return true
+ 
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            val legacyResult =
++                audioManager.requestAudioFocus(
++                    legacyAudioFocusListener,
++                    AudioManager.STREAM_MUSIC,
++                    AudioManager.AUDIOFOCUS_GAIN,
++                )
++            hasAudioFocus = legacyResult == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
++            return hasAudioFocus
++        }
++
+         audioFocusRequest?.let { request ->
+             val result = audioManager.requestAudioFocus(request)
+             hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+@@ -1451,6 +1467,11 @@ class MusicService :
+ 
+     private fun abandonAudioFocus() {
+         if (hasAudioFocus) {
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++                audioManager.abandonAudioFocus(legacyAudioFocusListener)
++                hasAudioFocus = false
++                return
++            }
+             audioFocusRequest?.let { request ->
+                 audioManager.abandonAudioFocusRequest(request)
+                 hasAudioFocus = false
+@@ -4172,6 +4193,7 @@ class MusicService :
          )
  
      private fun ensureForegroundChannelExists() {
@@ -182,7 +231,7 @@ index 09488a3fa..e9f2f574e 100644
          val nm = getSystemService(NotificationManager::class.java)
          nm?.createNotificationChannel(
              NotificationChannel(
-@@ -4257,7 +4258,7 @@ class MusicService :
+@@ -4257,7 +4279,7 @@ class MusicService :
              unregisterReceiver(screenStateReceiver)
          } catch (e: Exception) {
          }
@@ -266,12 +315,24 @@ index 000000000..f806237cf
 +    } else {
 +        activeNetworkInfo?.isConnected == true
 +    }
+diff --git a/app/src/main/kotlin/com/metrolist/music/utils/CrashHandler.kt b/app/src/main/kotlin/com/metrolist/music/utils/CrashHandler.kt
+index b180bf212..839f3f2b9 100644
+--- a/app/src/main/kotlin/com/metrolist/music/utils/CrashHandler.kt
++++ b/app/src/main/kotlin/com/metrolist/music/utils/CrashHandler.kt
+@@ -25,6 +25,7 @@ class CrashHandler private constructor(
+     override fun uncaughtException(thread: Thread, throwable: Throwable) {
+         try {
+             val crashLog = buildCrashLog(throwable)
++            EarlyCrashLog.writeCrash(crashLog)
+             Timber.e(throwable, "App crashed")
+             
+             // Launch crash activity
 diff --git a/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt b/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt
 new file mode 100644
-index 000000000..33af5c256
+index 000000000..2179a3c86
 --- /dev/null
 +++ b/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,119 @@
 +package com.metrolist.music.utils
 +
 +import android.content.Context
@@ -294,6 +355,18 @@ index 000000000..33af5c256
 + *                       launch, including a crash that closed the app instantly
 + */
 +object EarlyCrashLog {
++    @Volatile
++    private var logDir: File? = null
++
++    /** Called by CrashHandler right before it kills the process, so the crash text is saved. */
++    fun writeCrash(text: String) {
++        try {
++            val dir = logDir ?: return
++            File(dir, "crash.txt").appendText("---- ${stamp()}\n$text\n")
++        } catch (_: Throwable) {
++        }
++    }
++
 +    fun install(context: Context) {
 +        try {
 +            val processName =
@@ -303,6 +376,7 @@ index 000000000..33af5c256
 +                    ""
 +                }
 +            val dir = pickDir(context, processName)
++            logDir = dir
 +
 +            val previous = Thread.getDefaultUncaughtExceptionHandler()
 +            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -322,7 +396,7 @@ index 000000000..33af5c256
 +            val header =
 +                "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), " +
 +                    "${Build.MANUFACTURER} ${Build.MODEL}, ABIs=${Build.SUPPORTED_ABIS.joinToString()}\n\n"
-+            Thread {
++            val dumpThread = Thread {
 +                val target = File(dir, "startup-logcat.txt")
 +                try {
 +                    val process =
@@ -337,7 +411,9 @@ index 000000000..33af5c256
 +                    } catch (_: Throwable) {
 +                    }
 +                }
-+            }.apply { isDaemon = true }.start()
++            }.apply { isDaemon = true }
++            dumpThread.start()
++            dumpThread.join(3000)
 +        } catch (_: Throwable) {
 +        }
 +    }
