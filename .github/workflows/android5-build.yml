@@ -68,7 +68,7 @@ jobs:
           BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, subprocess, sys
+          import glob, os, pathlib, re, subprocess, sys, zipfile
 
           manifest = pathlib.Path("app/src/main/AndroidManifest.xml")
           variant = "Release" if os.environ["BUILD_TYPE"] == "release" else "Debug"
@@ -92,7 +92,25 @@ jobs:
                   with open(path, "a") as f:
                       f.write("\n".join(lines) + "\n")
 
-          for attempt in range(1, 41):
+          def scan_cache():
+              """Gradle names only ONE offending library per attempt. Instead, read the
+              manifest of every downloaded library and collect all that need more than API 21."""
+              home = os.environ.get("GRADLE_USER_HOME") or os.path.expanduser("~/.gradle")
+              found = set()
+              pattern = os.path.join(home, "caches", "modules-2", "files-2.1", "**", "*.aar")
+              for aar in glob.glob(pattern, recursive=True):
+                  try:
+                      with zipfile.ZipFile(aar) as z:
+                          text = z.read("AndroidManifest.xml").decode("utf-8", "ignore")
+                  except Exception:
+                      continue
+                  pkg = re.search(r'package="([^"]+)"', text)
+                  sdk = re.search(r'android:minSdkVersion="(\d+)"', text)
+                  if pkg and sdk and int(sdk.group(1)) > 21:
+                      found.add(pkg.group(1))
+              return found
+
+          for attempt in range(1, 16):
               print(f"::group::Gradle attempt {attempt}: {task}", flush=True)
               proc = subprocess.Popen(
                   ["./gradlew", "--console=plain", "--warning-mode", "summary", task],
@@ -107,23 +125,34 @@ jobs:
               full_log.flush()
               if proc.returncode == 0:
                   summary(["### Build succeeded", f"Attempts: {attempt}",
-                           "Libraries forced to run on Android 5 (tools:overrideLibrary):",
+                           f"{len(overrides)} libraries forced to run on Android 5 (tools:overrideLibrary):",
                            "```", "\n".join(overrides) or "(none needed)", "```"])
                   sys.exit(0)
+              text = "".join(lines)
               found = set()
-              for block in re.findall(r'tools:overrideLibrary="([^"]+)"', "".join(lines)):
+              for block in re.findall(r'tools:overrideLibrary="([^"]+)"', text):
                   found.update(p.strip() for p in block.split(",") if p.strip())
+              if found:
+                  found |= scan_cache()
               new = sorted(found - set(overrides))
               if not new:
-                  summary(["### Build failed",
-                           "Not a minSdk conflict. Download the `build-log` artifact and send it to Claude."])
+                  errors = [l.rstrip() for l in lines if l.startswith("e: ") or "error:" in l.lower()][:60]
+                  went_wrong = re.search(r"\* What went wrong:(.*?)\* Try:", text, re.S)
+                  summary(["### Build failed (not a minSdk conflict)",
+                           "Copy the text below and send it to Claude.",
+                           "```",
+                           (went_wrong.group(1).strip() if went_wrong else "").strip(),
+                           "",
+                           "\n".join(errors) if errors else "".join(lines[-60:]).rstrip(),
+                           "```"])
                   print("Build failed for a reason other than minSdk conflicts.")
                   sys.exit(1)
               overrides.extend(new)
-              print("Adding tools:overrideLibrary for: " + ", ".join(new), flush=True)
+              print(f"Adding tools:overrideLibrary for {len(new)} libraries", flush=True)
               write_overrides()
 
-          print("Gave up after 40 attempts.")
+          summary(["### Gave up", "Too many attempts. Download the build-log artifact and send it to Claude."])
+          print("Gave up.")
           sys.exit(1)
           PY
 
