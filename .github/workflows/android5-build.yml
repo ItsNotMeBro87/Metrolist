@@ -136,7 +136,16 @@ jobs:
                   found |= scan_cache()
               new = sorted(found - set(overrides))
               if not new:
-                  errors = [l.rstrip() for l in lines if l.startswith("e: ") or "error:" in l.lower()][:60]
+                  seen, counts = {}, {}
+                  for l in lines:
+                      if not l.startswith("e: "):
+                          continue
+                      m = re.match(r"e: (?:file://)?(.+?):(\d+):(\d+)\s+(.*)", l.rstrip())
+                      key = m.group(4) if m else l.rstrip()
+                      counts[key] = counts.get(key, 0) + 1
+                      if key not in seen:
+                          seen[key] = (os.path.basename(m.group(1)) + ":" + m.group(2)) if m else ""
+                  errors = [f"{seen[k]}  {k}  (x{counts[k]})" for k in list(seen)[:40]]
                   went_wrong = re.search(r"\* What went wrong:(.*?)\* Try:", text, re.S)
                   summary(["### Build failed (not a minSdk conflict)",
                            "Copy the text below and send it to Claude.",
