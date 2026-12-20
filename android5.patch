@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 0f331cf0e..c2c7e844b 100644
+index 0f331cf0e..7415b6b63 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -38,7 +38,7 @@ android {
@@ -29,6 +29,26 @@ index 0f331cf0e..c2c7e844b 100644
              keepDebugSymbols +=
                  listOf(
                      "**/libandroidx.graphics.path.so",
+@@ -248,9 +250,19 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach
+ // class is ever referenced.
+ configurations.configureEach {
+     exclude(group = "org.json", module = "json")
++
++    // Android 5 test build: androidx.core 1.17+ dropped the code paths that make ContextCompat
++    // and ViewCompat work below Android 6 (getSystemService(Class), getRootWindowInsets, ...).
++    // That crashes every Compose screen and the app itself on API 21/22, so pin the last
++    // series that still supports them.
++    resolutionStrategy.force(
++        "androidx.core:core:1.16.0",
++        "androidx.core:core-ktx:1.16.0",
++    )
+ }
+ 
+ dependencies {
++    implementation("androidx.core:core-ktx:1.16.0")
+     implementation(libs.guava)
+     implementation(libs.coroutines.guava)
+ 
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
 index 369a2b15a..60845272e 100644
 --- a/app/src/main/AndroidManifest.xml
