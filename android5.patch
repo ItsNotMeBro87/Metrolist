@@ -29,6 +29,21 @@ index 0f331cf0e..c2c7e844b 100644
              keepDebugSymbols +=
                  listOf(
                      "**/libandroidx.graphics.path.so",
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 369a2b15a..60845272e 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -27,6 +27,10 @@
+         </intent>
+         <package android:name="com.google.android.projection.gearhead" />
+     </queries>
++    <uses-permission
++        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
++        android:maxSdkVersion="22" />
++
+     <application
+         android:name=".App"
+         android:allowBackup="true"
 diff --git a/app/src/main/kotlin/com/metrolist/music/App.kt b/app/src/main/kotlin/com/metrolist/music/App.kt
 index 0400f3777..098f5a84f 100644
 --- a/app/src/main/kotlin/com/metrolist/music/App.kt
@@ -253,14 +268,15 @@ index 000000000..f806237cf
 +    }
 diff --git a/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt b/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt
 new file mode 100644
-index 000000000..ea4fee6dd
+index 000000000..33af5c256
 --- /dev/null
 +++ b/app/src/main/kotlin/com/metrolist/music/utils/EarlyCrashLog.kt
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,104 @@
 +package com.metrolist.music.utils
 +
 +import android.content.Context
 +import android.os.Build
++import android.os.Environment
 +import android.util.Log
 +import java.io.File
 +import java.text.SimpleDateFormat
@@ -269,8 +285,10 @@ index 000000000..ea4fee6dd
 +
 +/**
 + * Debug helper for the Android 5 build. Starts before anything else in the app and writes
-+ * two files into Android/data/<package name>/files/ (open them with any file manager):
++ * to a folder named MetrolistLog in the phone's main storage (falling back to the app's own
++ * folders if that is not possible):
 + *
++ *  - launch.txt         one line each time the app process starts (proves the app code ran)
 + *  - crash.txt          stack trace of any uncaught Java crash from this point on
 + *  - startup-logcat.txt this app's recent system log; it still contains the previous
 + *                       launch, including a crash that closed the app instantly
@@ -278,14 +296,13 @@ index 000000000..ea4fee6dd
 +object EarlyCrashLog {
 +    fun install(context: Context) {
 +        try {
-+            val dir = context.getExternalFilesDir(null) ?: context.filesDir
-+            dir.mkdirs()
 +            val processName =
 +                try {
 +                    File("/proc/self/cmdline").readText().trim('\u0000')
 +                } catch (_: Throwable) {
 +                    ""
 +                }
++            val dir = pickDir(context, processName)
 +
 +            val previous = Thread.getDefaultUncaughtExceptionHandler()
 +            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
@@ -306,18 +323,54 @@ index 000000000..ea4fee6dd
 +                "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), " +
 +                    "${Build.MANUFACTURER} ${Build.MODEL}, ABIs=${Build.SUPPORTED_ABIS.joinToString()}\n\n"
 +            Thread {
++                val target = File(dir, "startup-logcat.txt")
 +                try {
 +                    val process =
 +                        ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "5000")
 +                            .redirectErrorStream(true)
 +                            .start()
 +                    val text = process.inputStream.bufferedReader().use { it.readText() }
-+                    File(dir, "startup-logcat.txt").writeText(header + text)
-+                } catch (_: Throwable) {
++                    target.writeText(header + text)
++                } catch (t: Throwable) {
++                    try {
++                        target.writeText(header + "Could not read logcat:\n" + Log.getStackTraceString(t))
++                    } catch (_: Throwable) {
++                    }
 +                }
 +            }.apply { isDaemon = true }.start()
 +        } catch (_: Throwable) {
 +        }
++    }
++
++    @Suppress("DEPRECATION")
++    private fun pickDir(context: Context, processName: String): File {
++        val candidates =
++            listOfNotNull(
++                try {
++                    if (Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) {
++                        File(Environment.getExternalStorageDirectory(), "MetrolistLog")
++                    } else {
++                        null
++                    }
++                } catch (_: Throwable) {
++                    null
++                },
++                try {
++                    context.getExternalFilesDir(null)
++                } catch (_: Throwable) {
++                    null
++                },
++                context.filesDir,
++            )
++        for (dir in candidates) {
++            try {
++                dir.mkdirs()
++                File(dir, "launch.txt").appendText("${stamp()} process=$processName dir=${dir.absolutePath}\n")
++                return dir
++            } catch (_: Throwable) {
++            }
++        }
++        return context.filesDir
 +    }
 +
 +    private fun stamp(): String =
