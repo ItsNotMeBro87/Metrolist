@@ -18,8 +18,6 @@ import com.metrolist.shared.generated.resources.clear_recent_searches_question
 import com.metrolist.shared.generated.resources.clear_search_history
 import com.metrolist.shared.generated.resources.clear_section
 import com.metrolist.shared.generated.resources.collection_sort_most_played
-import com.metrolist.shared.generated.resources.collection_sort_newest
-import com.metrolist.shared.generated.resources.collection_sort_oldest
 import com.metrolist.shared.generated.resources.delete
 import com.metrolist.shared.generated.resources.delete_all_recent_from_searches_question
 import com.metrolist.shared.generated.resources.delete_all_recent_searches_question
@@ -60,8 +58,6 @@ import com.metrolist.shared.generated.resources.new_releases
 import com.metrolist.shared.generated.resources.other_versions
 import com.metrolist.shared.generated.resources.play
 import com.metrolist.shared.generated.resources.playlist
-import com.metrolist.shared.generated.resources.playlist_direction_ascending
-import com.metrolist.shared.generated.resources.playlist_direction_descending
 import com.metrolist.shared.generated.resources.playlist_lock
 import com.metrolist.shared.generated.resources.playlist_order_original
 import com.metrolist.shared.generated.resources.playlist_reorder
@@ -75,7 +71,6 @@ import com.metrolist.shared.generated.resources.recap
 import com.metrolist.shared.generated.resources.recent_from_searches
 import com.metrolist.shared.generated.resources.recent_searches
 import com.metrolist.shared.generated.resources.recently_played
-import com.metrolist.shared.generated.resources.recognize_music
 import com.metrolist.shared.generated.resources.recommended
 import com.metrolist.shared.generated.resources.remove_from_recent_question
 import com.metrolist.shared.generated.resources.remove_recent_search_action
@@ -349,8 +344,6 @@ fun playlistOrderControlsText() =
                 PlaylistSongSort.LISTENING_TIME to stringResource(Res.string.history_sort_listening_time),
             ),
         sortOptions = stringResource(Res.string.sort_options),
-        ascending = stringResource(Res.string.playlist_direction_ascending),
-        descending = stringResource(Res.string.playlist_direction_descending),
         reorder = stringResource(Res.string.playlist_reorder),
         lock = stringResource(Res.string.playlist_lock),
     )
@@ -417,8 +410,5 @@ fun searchScreenText() =
         searchPlaceholder = stringResource(Res.string.search_songs_artists_podcasts),
         back = stringResource(Res.string.back),
         clear = stringResource(Res.string.clear),
-        microphoneContentDescription =
-            stringResource(
-                if (Settings.shared.voiceSearchEnabled) Res.string.voice_search else Res.string.recognize_music,
-            ),
+        microphoneContentDescription = stringResource(Res.string.voice_search),
     )

@@ -4,6 +4,10 @@ package com.metrolist.shared.ui.menu
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +52,7 @@ import com.metrolist.shared.generated.resources.brand_lrclib
 import com.metrolist.shared.generated.resources.brand_lrcred
 import com.metrolist.shared.generated.resources.brand_lyprio
 import com.metrolist.shared.generated.resources.brand_paxsenix
+import com.metrolist.shared.generated.resources.brand_simpmusic
 import com.metrolist.shared.generated.resources.brand_unison
 import com.metrolist.shared.generated.resources.choose_lyrics
 import com.metrolist.shared.generated.resources.close
@@ -76,6 +81,7 @@ import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.GroupedListItem
 import com.metrolist.shared.ui.components.loadingShimmer
 import com.metrolist.shared.ui.icons.MetrolistIcons
+import com.metrolist.shared.ui.theme.resizeMotion
 import com.metrolist.shared.ui.tv.tvFocusHighlight
 import com.metrolist.shared.ui.utils.verticalScrollWithDrag
 import com.metrolist.shared.utils.formatDuration
@@ -132,13 +138,13 @@ fun LyricsProviderDialog(
                                         modifier =
                                             Modifier
                                                 .fillMaxWidth()
-                                                .tvFocusHighlight()
+                                                .tvFocusHighlight(outlined = true)
                                                 .clickable { search.toggle(group.provider) }
                                                 .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(providerName(group.provider), style = MaterialTheme.typography.titleMedium)
+                                            Text(lyricsProviderName(group.provider), style = MaterialTheme.typography.titleMedium)
                                             Text(
                                                 providerCapabilities(group.provider, group.results.orEmpty()),
                                                 style = MaterialTheme.typography.bodySmall,
@@ -147,7 +153,11 @@ fun LyricsProviderDialog(
                                         }
                                         ExpandButton(group.expanded) { search.toggle(group.provider) }
                                     }
-                                    AnimatedVisibility(group.expanded) {
+                                    AnimatedVisibility(
+                                        group.expanded,
+                                        enter = expandVertically(resizeMotion()) + fadeIn(),
+                                        exit = shrinkVertically(resizeMotion()) + fadeOut(),
+                                    ) {
                                         Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
                                             val results = group.results.orEmpty()
                                             results.forEachIndexed { resultIndex, result ->
@@ -194,8 +204,8 @@ private fun LyricsResultCard(
         Column(
             Modifier
                 .fillMaxWidth()
-                .animateContentSize()
-                .tvFocusHighlight()
+                .animateContentSize(resizeMotion())
+                .tvFocusHighlight(outlined = true)
                 .clickable(onClick = onSelect)
                 .padding(12.dp),
         ) {
@@ -283,7 +293,7 @@ private fun ProviderLoadingRows() {
 }
 
 @Composable
-private fun providerName(provider: LyricsProvider): String =
+internal fun lyricsProviderName(provider: LyricsProvider): String =
     stringResource(
         when (provider) {
             LyricsProvider.USER -> Res.string.lyrics_provider_user
@@ -297,7 +307,8 @@ private fun providerName(provider: LyricsProvider): String =
             LyricsProvider.PAXSENIX -> Res.string.brand_paxsenix
             LyricsProvider.YOUTUBESUBTITLE -> Res.string.lyrics_youtube_captions
             LyricsProvider.YOUTUBE -> Res.string.youtube_music
-            LyricsProvider.AUTO, LyricsProvider.SIMPMUSIC -> error("Provider is not in the manual source list: $provider")
+            LyricsProvider.SIMPMUSIC -> Res.string.brand_simpmusic
+            LyricsProvider.AUTO -> error("Provider is not in the manual source list: $provider")
         },
     )
 

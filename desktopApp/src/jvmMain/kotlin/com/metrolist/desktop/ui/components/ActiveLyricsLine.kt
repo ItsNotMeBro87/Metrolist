@@ -48,6 +48,7 @@ import com.metrolist.shared.ui.components.lyrics.ActiveLyricsLineContent
 import com.metrolist.shared.ui.components.lyrics.rememberCaptionLyricsPositionState
 import com.metrolist.shared.ui.components.lyrics.rememberLyricsLineSyncState
 import com.metrolist.shared.ui.components.lyrics.rememberSmoothLyricsPositionState
+import com.metrolist.shared.ui.theme.spatialMotion
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -64,9 +65,7 @@ fun ActiveLyricsLine(
         showLyricsOnPlayer,
         PlayerState.isSubtitleActive,
         currentTrack?.id,
-        Settings.shared.lyricsProviderOrder,
-        Settings.shared.lyricsEnabledProviders,
-        Settings.shared.lyricsYoutubeCaptionsEnabled,
+        Settings.shared.lyricsFetchProviders,
     ) {
         if (showLyricsOnPlayer && currentTrack != null) {
             LyricsState.fetchLyrics(currentTrack)
@@ -121,7 +120,7 @@ fun ActiveLyricsLine(
                 timingOffsetMs = timingOffsetMs,
                 isCasting = castStatus.first,
                 isBuffering = castStatus.second,
-                enabled = !UiState.videoFullscreenObscuresPlayer,
+                enabled = !UiState.videoFullscreenObscuresPlayer && !lyricsDrawerOpen,
             )
         }
     val lines = lineSync?.lines ?: lyrics
@@ -172,9 +171,11 @@ fun ActiveLyricsLine(
         enter =
             expandVertically(
                 animationSpec =
-                    tween(
-                        durationMillis = 400,
-                        easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f),
+                    spatialMotion(
+                        tween(
+                            durationMillis = 400,
+                            easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f),
+                        ),
                     ),
             ) +
                 fadeIn(
@@ -187,9 +188,11 @@ fun ActiveLyricsLine(
         exit =
             shrinkVertically(
                 animationSpec =
-                    tween(
-                        durationMillis = 300,
-                        easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f),
+                    spatialMotion(
+                        tween(
+                            durationMillis = 300,
+                            easing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f),
+                        ),
                     ),
             ) +
                 fadeOut(
@@ -232,6 +235,7 @@ fun ActiveLyricsLine(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val textMeasurer = rememberTextMeasurer()
                     AnimatedContent(
                         targetState = Triple(currentLine, lineEndTime, shownGapRange),
                         transitionSpec = {
@@ -284,7 +288,7 @@ fun ActiveLyricsLine(
                                 isPlaying = isPlaying,
                                 textColor = textColor,
                                 lyricStyle = style,
-                                textMeasurer = rememberTextMeasurer(),
+                                textMeasurer = textMeasurer,
                                 maxLines = 2,
                                 alignment = LyricsUtils.textAlignment(Settings.shared.activeLyricsTextPosition),
                                 fillWidth = false,

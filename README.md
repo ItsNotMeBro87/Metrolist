@@ -31,7 +31,7 @@
 >   <p>You use Metrolist at your own risk. You are solely responsible for any consequences. Metrolist's contributors are not liable for damages, claims or actions against your account. We have received no reports of bans or restrictions for using Metrolist, but that does not guarantee your account's safety.</p>
 > </details>
 >
-> YouTube Music is region-restricted. If the service is unavailable in your region, you need a [VPN or proxy in a supported region](https://one.one.one.one/) to use the app. [Changing your DNS](https://developers.cloudflare.com/1.1.1.1/setup/) can bypass some blocks.
+> YouTube Music is only available in [some countries and regions](https://support.google.com/youtubemusic/answer/6313540). Metrolist does not change where your connection comes from, so YouTube's regional limits apply in the app too.
 
 <div align="center">
 
@@ -79,8 +79,9 @@
 - Discord Rich Presence and scrobbling through Last.fm and ListenBrainz
 - No ads
 - Listen Together for shared playback online
-- Casting to Google Cast, F-Cast and SONOS devices, and over DLNA (Android and desktop)
+- Casting to Google Cast, F-Cast, SONOS and Sendspin devices and Music Assistant, and over DLNA (Android and desktop)
 - Backup and playlist imports from 30+ clients and 6 services
+- Spotify and Apple Music links that open the same music from search
 - Music recognition through Shazam
 - Lyrics with translation and romanization
 - Translations in over 15 languages
@@ -102,7 +103,7 @@
 <p>Setup guides: <a href="docs/install/android.md">Android</a> · <a href="docs/install/ios.md">iOS</a> · <a href="docs/install/windows.md">Windows</a> · <a href="docs/install/macos.md">macOS</a> · <a href="docs/install/linux.md">Linux</a></p>
 
 <h3>Android</h3>
-<p><sub>Android 7+ · updates itself from inside the app</sub></p>
+<p><sub>Android 7+ · standard builds update in the app · <a href="docs/install/android.md#update-and-uninstall">FOSS updates</a></sub></p>
 <p>
   <a href="https://github.com/MetrolistGroup/Metrolist/releases/latest/download/Metrolist.apk"><img alt="Download the stable Android APK" src="assets/badges/platform/android-stable.svg"></a>
   <a href="https://github.com/MetrolistGroup/Metrolist/releases/download/nightly/Metrolist.apk"><img alt="Download the nightly Android APK" src="assets/badges/platform/android-nightly.svg"></a>

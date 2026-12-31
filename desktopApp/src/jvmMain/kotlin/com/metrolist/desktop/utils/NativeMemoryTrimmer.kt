@@ -28,11 +28,15 @@ import kotlin.time.Duration.Companion.milliseconds
 
 object NativeMemoryTrimmer {
     private const val SETTLE_DELAY_MS = 5_000L
+    private const val STARTUP_SETTLE_DELAY_MS = 12_000L
+    private const val MIN_GC_INTERVAL_MS = 30_000L
     private const val ARENA_ENV = "MALLOC_ARENA_MAX"
     private const val LINUX_ARENA_LIMIT = "2"
     private const val CLOSE_RANGE_CLOEXEC = 1 shl 2
 
+    private val isNativeImageRuntime = System.getProperty("org.graalvm.nativeimage.imagecode") == "runtime"
     private val explicitRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private var lastGcNanos = 0L
 
     private val trimAction: (() -> Unit)? by lazy {
         runCatching {
@@ -44,9 +48,17 @@ object NativeMemoryTrimmer {
                 }
 
                 Platform.isWindows() -> {
-                    val allocator = Native.load("msvcrt", WindowsAllocator::class.java)
-                    val action: () -> Unit = { allocator._heapmin() }
-                    action
+                    // JDK 25, Skiko, and FFmpeg allocate on UCRT (ucrtbase); also trim legacy msvcrt when present.
+                    val allocators =
+                        listOf("ucrtbase", "msvcrt").mapNotNull { lib ->
+                            runCatching { Native.load(lib, WindowsAllocator::class.java) }.getOrNull()
+                        }
+                    if (allocators.isEmpty()) {
+                        null
+                    } else {
+                        val action: () -> Unit = { allocators.forEach { it._heapmin() } }
+                        action
+                    }
                 }
 
                 Platform.isMac() -> {
@@ -82,6 +94,10 @@ object NativeMemoryTrimmer {
 
     fun initialize() {
         AppState.scope.launch {
+            delay(STARTUP_SETTLE_DELAY_MS.milliseconds)
+            schedule()
+        }
+        AppState.scope.launch {
             trimAfterEvents(
                 merge(
                     PlayerState.player.currentSong
@@ -96,6 +112,14 @@ object NativeMemoryTrimmer {
                 ),
             ) {
                 withContext(Dispatchers.IO) {
+                    if (isNativeImageRuntime) {
+                        val now = System.nanoTime()
+                        if (lastGcNanos == 0L || (now - lastGcNanos) >= MIN_GC_INTERVAL_MS * 1_000_000L) {
+                            lastGcNanos = now
+                            // Native Image uses Serial GC without periodic uncommit; JVM relies on G1PeriodicGCInterval.
+                            System.gc()
+                        }
+                    }
                     val _ = runCatching { trimAction?.invoke() }
                 }
             }

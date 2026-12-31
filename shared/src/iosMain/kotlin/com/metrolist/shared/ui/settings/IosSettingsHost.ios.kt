@@ -22,10 +22,10 @@ import com.metrolist.shared.settings.mapIosDeviceSettings
 import com.metrolist.shared.settings.resolveAppLanguageTag
 import com.metrolist.shared.ui.theme.IosFontManager
 import com.metrolist.shared.utils.IosApplicationLog
+import com.metrolist.shared.widget.IosWidgetLayouts
 import com.metrolist.shared.youtube.playback.PlaybackEventLog
 import kotlinx.cinterop.ExperimentalForeignApi
 import org.jetbrains.compose.resources.ComposeEnvironment
-import org.jetbrains.compose.resources.DefaultComposeEnvironment
 import org.jetbrains.compose.resources.ExperimentalResourceApi
 import org.jetbrains.compose.resources.InternalResourceApi
 import org.jetbrains.compose.resources.LanguageQualifier
@@ -52,7 +52,7 @@ private const val STATUS_BAR_VISIBILITY_NOTIFICATION = "com.metrolist.statusBarV
 @Composable
 actual fun IosAppearanceProvider(content: @Composable () -> Unit) {
     val settings = Settings.shared
-    val baseEnvironment = DefaultComposeEnvironment.rememberEnvironment()
+    val baseEnvironment = LocalComposeEnvironment.current.rememberEnvironment()
     val selectedLanguage = settings.appLanguage
     val systemLanguageTags = LocalLocaleList.current.map(Locale::toLanguageTag)
     val languageTag = resolveAppLanguageTag(selectedLanguage, systemLanguageTags)
@@ -64,10 +64,9 @@ actual fun IosAppearanceProvider(content: @Composable () -> Unit) {
         } else {
             LayoutDirection.Ltr
         }
-    val resourceEnvironment = remember(languageTag, baseEnvironment) { appLanguageResourceEnvironment(languageTag, baseEnvironment) }
     val composeEnvironment =
-        remember(resourceEnvironment) {
-            resourceEnvironment?.let(::FixedComposeEnvironment) ?: DefaultComposeEnvironment
+        remember(languageTag, baseEnvironment) {
+            FixedComposeEnvironment(appLanguageResourceEnvironment(languageTag, baseEnvironment) ?: baseEnvironment)
         }
 
     // Compose Resources has no public locale provider; this environment controls generated resources.
@@ -258,3 +257,5 @@ private fun setStatusBarHidden(hidden: Boolean) {
         `object` = NSNumber(bool = hidden),
     )
 }
+
+actual fun iosWidgetPreviews(): WidgetPreviews? = IosWidgetLayouts.previews

@@ -10,7 +10,6 @@ import com.metrolist.shared.utils.Logger
 import com.metrolist.shared.youtube.playback.AndroidContextProvider
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
-import java.util.UUID
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -61,11 +60,10 @@ actual object DiscordTokenStore {
             }
         if (access != null) {
             val refresh = legacy.getString(REFRESH_TOKEN_KEY, null)?.let(decrypt).orEmpty()
-            settings.discordRefreshToken = refresh
+            settings.storeDiscordTokens(access, refresh)
             settings.discordExpiresAt = legacy.getLong(EXPIRES_AT_KEY, 0L)
             settings.discordDeviceVendorId = legacy.getString(DEVICE_VENDOR_ID_KEY, null).orEmpty()
             settings.discordClientUuid = legacy.getString(CLIENT_UUID_KEY, null).orEmpty()
-            settings.discordAccessToken = access
             settings.flush()
         }
         check(legacy.edit().clear().commit()) { "Could not remove migrated Discord credentials" }
@@ -77,9 +75,8 @@ actual object DiscordTokenStore {
         expiresInSec: Long,
     ) {
         val settings = Settings.shared
-        settings.discordRefreshToken = refreshToken
+        settings.storeDiscordTokens(accessToken, refreshToken)
         settings.discordExpiresAt = if (expiresInSec > 0) System.currentTimeMillis() / 1000L + expiresInSec else 0L
-        settings.discordAccessToken = accessToken
     }
 
     actual fun retrieve(): String? = Settings.shared.discordAccessToken.takeIf(String::isNotEmpty)
@@ -87,18 +84,6 @@ actual object DiscordTokenStore {
     actual fun getRefreshToken(): String? = Settings.shared.discordRefreshToken.takeIf(String::isNotEmpty)
 
     actual fun getExpiresAt(): Long = Settings.shared.discordExpiresAt
-
-    actual fun getDeviceVendorId(): String? =
-        synchronized(this) {
-            Settings.shared.discordDeviceVendorId.ifEmpty {
-                UUID.randomUUID().toString().also { Settings.shared.discordDeviceVendorId = it }
-            }
-        }
-
-    actual fun getClientUuid(): String? =
-        synchronized(this) {
-            Settings.shared.discordClientUuid.ifEmpty { UUID.randomUUID().toString().also { Settings.shared.discordClientUuid = it } }
-        }
 
     actual fun clear() {
         check(legacyPreferences(AndroidContextProvider.applicationContext).edit().clear().commit()) {

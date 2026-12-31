@@ -127,12 +127,12 @@ import com.metrolist.shared.settings.PlayerBackgroundStyle
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.zoomedLyricsTextSize
 import com.metrolist.shared.ui.components.ContainedLoadingIndicator
-import com.metrolist.shared.ui.components.expressiveEntrance
 import com.metrolist.shared.ui.components.lyrics.words.LocalLyricsAnimationVisible
 import com.metrolist.shared.ui.components.lyrics.words.LyricsAnimationStyle
 import com.metrolist.shared.ui.components.lyrics.words.withLyricsMotion
 import com.metrolist.shared.ui.icons.MetrolistIcons
 import com.metrolist.shared.ui.navigation.NavigationBackHandler
+import com.metrolist.shared.ui.theme.dimmed
 import com.metrolist.shared.ui.utils.DragScrollableColumn
 import com.metrolist.shared.ui.utils.artworkVerticalProgressiveBlur
 import com.metrolist.shared.ui.utils.fadingEdge
@@ -157,6 +157,7 @@ private const val MAX_PRE_CENTER_STAGGER_LINES = 4
 private const val LYRICS_TEXT_MEASURER_CACHE_SIZE = 384
 private const val PENDING_SEEK_TIMEOUT_MS = 650L
 internal val LocalCompactPlayerLyrics = staticCompositionLocalOf { false }
+private val LYRICS_ITEM_GAP_DP = 16.dp
 private val LYRICS_FADE_TOP_DP = 130.dp
 private val LYRICS_FADE_BOTTOM_DP = 160.dp
 private val LYRICS_KEEP_ALIVE_ZONE_BASE_DP = 350.dp
@@ -169,6 +170,44 @@ private fun visibleLyricsLinePosition(
     visiblePositions[sourceIndex]
         ?: visiblePositions.entries.minByOrNull { (index, _) -> abs(index - sourceIndex) }?.value
         ?: sourceIndex
+
+// Height spanned by the active lines' list items. Runs on every layoutInfo change, so it avoids allocating.
+private fun activeLineGroupHeight(
+    items: List<LazyListItemInfo>,
+    activeLineIndices: List<Int>,
+    lineListIndices: IntArray,
+    playbackListIndex: Int,
+): Int {
+    var hasMappedLine = false
+    for (i in activeLineIndices.indices) {
+        if (activeLineIndices[i] in lineListIndices.indices) {
+            hasMappedLine = true
+            break
+        }
+    }
+    var top = Int.MAX_VALUE
+    var bottom = Int.MIN_VALUE
+    for (i in items.indices) {
+        val item = items[i]
+        var isActive = false
+        if (hasMappedLine) {
+            for (j in activeLineIndices.indices) {
+                if (lineListIndices.getOrElse(activeLineIndices[j]) { -1 } == item.index) {
+                    isActive = true
+                    break
+                }
+            }
+        } else {
+            isActive = playbackListIndex >= 0 && item.index == playbackListIndex
+        }
+        if (isActive) {
+            if (item.offset < top) top = item.offset
+            val itemBottom = item.offset + item.size
+            if (itemBottom > bottom) bottom = itemBottom
+        }
+    }
+    return if (top == Int.MAX_VALUE) 0 else bottom - top
+}
 
 private fun LyricsListItem.listKey(): String =
     when (this) {
@@ -261,10 +300,9 @@ fun LyricsView(
     isCasting: Boolean = false,
     isBuffering: Boolean = false,
     isVisible: Boolean = true,
-    isLiquidBackground: Boolean = Settings.shared.playerBackgroundStyle == PlayerBackgroundStyle.LIQUID,
+    isLiquidBackground: Boolean = Settings.shared.displayedPlayerBackgroundStyle == PlayerBackgroundStyle.LIQUID,
 ) {
     val compactLines = LocalCompactPlayerLyrics.current
-    val itemGap = if (compactLines) 2.dp else 16.dp
     val textColor = resolveLyricsTextColor(textColor)
     val translationShimmer = rememberTranslationShimmer(translationProgress.isTranslating && isVisible)
     val shimmerColor = MaterialTheme.colorScheme.primary
@@ -293,7 +331,7 @@ fun LyricsView(
         }
     }
     val shouldFollowPlayback = isAutoScrollEnabled && isLrcSynced && !isSelectionMode
-    val secondaryTextColor = remember(textColor) { textColor.copy(alpha = 0.7f) }
+    val secondaryTextColor = textColor.dimmed(0.7f)
     val textMeasurer = rememberTextMeasurer(cacheSize = LYRICS_TEXT_MEASURER_CACHE_SIZE)
 
     val positionFlow =
@@ -373,10 +411,7 @@ fun LyricsView(
             out
         }
 
-    val animStyle =
-        remember(Settings.shared.lyricsAnimationStyle) {
-            LyricsAnimationStyle.fromString(Settings.shared.lyricsAnimationStyle)
-        }
+    val animStyle = LyricsAnimationStyle.current()
     val isWordByWord =
         remember(lyrics, isLrcSynced, animStyle, Settings.shared.isLyricsRomanizationActive) {
             isWordByWordLyrics(lyrics, isLrcSynced, animStyle, Settings.shared.isLyricsRomanizationActive)
@@ -660,17 +695,12 @@ fun LyricsView(
         val activeLineGroupHeightPx by remember(lazyListState, scrollTargetState, lyricsItemIndex) {
             derivedStateOf(structuralEqualityPolicy()) {
                 val target = scrollTargetState.value
-                val activeListIndices =
-                    target.activeIndices
-                        .mapNotNull { lyricsItemIndex.lineListIndices.getOrNull(it) }
-                        .ifEmpty { listOfNotNull(target.playbackListIndex.takeIf { it >= 0 }) }
-                val activeItems =
-                    lazyListState.layoutInfo.visibleItemsInfo.filter { it.index in activeListIndices }
-                if (activeItems.isEmpty()) {
-                    0
-                } else {
-                    activeItems.maxOf { it.offset + it.size } - activeItems.minOf { it.offset }
-                }
+                activeLineGroupHeight(
+                    items = lazyListState.layoutInfo.visibleItemsInfo,
+                    activeLineIndices = target.activeIndices,
+                    lineListIndices = lyricsItemIndex.lineListIndices,
+                    playbackListIndex = target.playbackListIndex,
+                )
             }
         }
         val anchorY = viewportHeightPx * LYRICS_ANCHOR_RATIO
@@ -693,6 +723,7 @@ fun LyricsView(
             (bottomBlurStartPx / viewportHeightPx.coerceAtLeast(1f)).coerceIn(0.5f, 1f)
         val progressiveBlurEnabled =
             supportsNativeBlur() &&
+                !Settings.shared.removesBlur &&
                 isVisible &&
                 lyrics.isNotEmpty() &&
                 Settings.shared.lyricsProgressiveBlur &&
@@ -722,7 +753,7 @@ fun LyricsView(
         val bottomPaddingDp = with(density) { (viewportHeightPx - anchorY).toDp() } + keepAliveZoneDp
         val anchorPx = anchorY.toInt()
 
-        val gapPx = with(density) { itemGap.roundToPx() }
+        val gapPx = with(density) { LYRICS_ITEM_GAP_DP.roundToPx() }
         val latestAnchorPx by rememberUpdatedState(anchorPx)
         val latestKeepAliveZonePx by rememberUpdatedState(keepAliveZonePx)
         val latestViewportHeightPx by rememberUpdatedState(viewportHeightPx)
@@ -1170,7 +1201,6 @@ fun LyricsView(
                         modifier =
                             Modifier
                                 .fillMaxSize()
-                                .expressiveEntrance()
                                 .fadingEdge(
                                     top = fadeTop,
                                     bottom = fadeBottom,
@@ -1519,7 +1549,7 @@ fun LyricsView(
                                                     }
 
                                                 Box(
-                                                    modifier = Modifier.fillMaxWidth().padding(bottom = itemGap),
+                                                    modifier = Modifier.fillMaxWidth().padding(bottom = LYRICS_ITEM_GAP_DP),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     CompositionLocalProvider(LocalLyricsAnimationVisible provides isVisible) {

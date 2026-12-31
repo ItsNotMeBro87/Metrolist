@@ -21,9 +21,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-private val thumbnailDimensionsPattern = Regex("=w\\d+-h\\d+.*$")
 private val emptyParenthesesPattern = Regex("\\s*\\(\\s*\\)")
 private val repeatedWhitespacePattern = Regex("\\s{2,}")
+
+private val thumbnailDimensionsPattern = Regex("=w\\d+-h\\d+.*$")
+
+/** Swaps the dimensions YouTube put on a thumbnail URL for [size], where `s0` is the original image. */
+internal fun String.withThumbnailSize(size: String): String = replace(thumbnailDimensionsPattern, "=$size")
 
 internal object YouTubeResponseParser {
     internal fun JsonObject?.bestChannelThumbnailUrl(): String? {
@@ -89,7 +93,7 @@ internal object YouTubeResponseParser {
                 "musicThumbnailRenderer",
                 "backgroundImage",
             ).firstNotNullOfOrNull { key -> fromAvatarObject(root[key]) }
-        return (direct ?: findAvatar(root))?.replace(thumbnailDimensionsPattern, "=s0")
+        return (direct ?: findAvatar(root))?.withThumbnailSize("s0")
     }
 
     internal fun JsonObject?.runText(): String? {
@@ -335,6 +339,20 @@ internal object YouTubeResponseParser {
                             ?.jsonObject
                 }
 
+    /** Section list of a search response, which arrives either inside tabs or bare. */
+    internal fun JsonObject.searchSections(): JsonArray? {
+        val contents = this["contents"]?.jsonObject ?: return null
+        val sectionList =
+            contents["tabbedSearchResultsRenderer"]?.jsonObject?.tabSectionList()
+                ?: contents["sectionListRenderer"]?.jsonObject
+        return sectionList?.get("contents")?.jsonArray
+    }
+
+    /** Items carried by any of the continuation action shapes a browse response uses. */
+    internal fun JsonObject.continuationActionItems(): JsonArray? =
+        sequenceOf("appendContinuationItemsAction", "reloadContinuationItemsCommand", "appendContinuationItemsCommand")
+            .firstNotNullOfOrNull { this[it].asObject()?.get("continuationItems").asArray() }
+
     internal fun JsonObject.tabSectionList(
         tabIndex: Int = 0,
         preferSelected: Boolean = false,
@@ -502,7 +520,7 @@ internal object YouTubeResponseParser {
             .asObject()
             ?.get("url")
             .primitiveText()
-            ?.replace(thumbnailDimensionsPattern, "=s0")
+            ?.withThumbnailSize("s0")
 
     internal fun String.isMetadataSeparator(): Boolean = isBlank() || this == "•" || this == "&" || this == ","
 
@@ -734,6 +752,7 @@ internal object YouTubeResponseParser {
         fun recordContinuation(
             element: JsonElement?,
             sectionTitle: String? = null,
+            fromSectionList: Boolean = false,
         ) {
             // Header menus and track actions can carry tokens for other endpoints.
             val container = element.asObject()
@@ -758,7 +777,7 @@ internal object YouTubeResponseParser {
             sources.flatMap { it.findContinuationTokens() }.forEach { token ->
                 continuationTokens += token
                 if (token !in continuationBranches) {
-                    continuationBranches[token] = ContinuationBranch(token, sectionTitle)
+                    continuationBranches[token] = ContinuationBranch(token, sectionTitle, fromSectionList)
                 }
             }
         }
@@ -860,7 +879,7 @@ internal object YouTubeResponseParser {
                     }
                 }
 
-                recordContinuation(sectionList["continuations"])
+                recordContinuation(sectionList["continuations"], fromSectionList = true)
             }
 
         response.continuationContents?.let { cont ->
@@ -908,7 +927,7 @@ internal object YouTubeResponseParser {
                         }
                     }
                 }
-                recordContinuation(sectionList["continuations"])
+                recordContinuation(sectionList["continuations"], fromSectionList = true)
             }
         }
 
@@ -918,21 +937,7 @@ internal object YouTubeResponseParser {
             response.onResponseReceivedEndpoints,
         ).forEach { actions ->
             actions.forEach { element ->
-                val action = element.jsonObject
-                val continuationItems =
-                    action["appendContinuationItemsAction"]
-                        ?.jsonObject
-                        ?.get("continuationItems")
-                        ?.jsonArray
-                        ?: action["reloadContinuationItemsCommand"]
-                            ?.jsonObject
-                            ?.get("continuationItems")
-                            ?.jsonArray
-                        ?: action["appendContinuationItemsCommand"]
-                            ?.jsonObject
-                            ?.get("continuationItems")
-                            ?.jsonArray
-                continuationItems?.let(::processContinuationItems)
+                element.jsonObject.continuationActionItems()?.let(::processContinuationItems)
             }
         }
 
@@ -973,11 +978,12 @@ internal object YouTubeResponseParser {
 
         // A null default drops untitled shelves, such as artist-page promo cards.
         // A reloading playlist track shelf is still the track list, not suggestions.
+        val isPlaylistShelf = shelfObj.containsKey("musicPlaylistShelfRenderer")
         val title =
             shelf
                 .shelfTitle(
                     defaultTitle.orEmpty(),
-                    classifyPlaylistSuggestions && !shelfObj.containsKey("musicPlaylistShelfRenderer"),
+                    classifyPlaylistSuggestions && !isPlaylistShelf,
                 ).ifEmpty { return }
 
         if (browseIds != null) {
@@ -999,7 +1005,9 @@ internal object YouTubeResponseParser {
                 )
             } ?: emptyList()
 
-        if (items.isNotEmpty()) {
+        // An empty import destination can have a track shelf without a playlist header.
+        val emptyPlaylist = classifyPlaylistSuggestions && isPlaylistShelf && itemsArray?.isEmpty() == true
+        if (items.isNotEmpty() || emptyPlaylist) {
             val existing = sections[title] ?: emptyList()
             sections[title] = existing + items
         }

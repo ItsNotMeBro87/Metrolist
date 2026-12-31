@@ -3,9 +3,12 @@ package com.metrolist.desktop.spotifyimport
 import com.metrolist.desktop.state.app.AppState
 import com.metrolist.desktop.state.auth.AuthState
 import com.metrolist.desktop.state.content.LibraryContentState
+import com.metrolist.shared.api.YouTubeRepository.PlaybackTrackingSession
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.favorites
-import com.metrolist.shared.generated.resources.import_error_resolution_failed
+import com.metrolist.shared.generated.resources.import_error_search_limited
+import com.metrolist.shared.generated.resources.import_notification_partial
+import com.metrolist.shared.generated.resources.import_unresolved_songs
 import com.metrolist.shared.generated.resources.playlist_import_success
 import com.metrolist.shared.playlistimport.ImportErrorKey
 import com.metrolist.shared.playlistimport.ImportException
@@ -15,6 +18,7 @@ import com.metrolist.shared.playlistimport.PlaylistImportManager
 import com.metrolist.shared.playlistimport.PlaylistImportManager.Destination
 import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.playlistimport.UnifiedPlaylistImporter
+import com.metrolist.shared.playlistimport.importErrorMessage
 import com.metrolist.shared.spotifyimport.SpotifyImportManager
 import com.metrolist.shared.spotifyimport.SpotifyImportOperationGate
 import kotlinx.coroutines.CancellationException
@@ -33,7 +37,6 @@ internal class DesktopPlaylistImportExecutor(
     private val logger: Logger,
     private val onDismissRequest: () -> Unit,
     private val onStatus: (String) -> Unit,
-    private val noMatchedSongs: String,
     private val importFailed: String,
     private val importedAll: String,
     private val importedPartial: String,
@@ -42,12 +45,16 @@ internal class DesktopPlaylistImportExecutor(
     private val allAlreadyInDestination: String,
 ) {
     fun importBatch(sourcePlaylists: List<SpotifyImportManager.LoadedPlaylist>) {
+        val session = playlistManager.importSession()
         onDismissRequest()
         AppState.scope.launch {
             if (!SpotifyImportOperationGate.tryStart()) return@launch
             var importedPlaylists = 0
             var importedSongs = 0
+            var unresolvedSongs = 0
             var failedPlaylists = 0
+            var searchLimited = false
+            val batchDestination = if (AuthState.isSignedIn) Destination.NewSynced else Destination.NewLocal
             try {
                 sourcePlaylists.forEachIndexed { index, playlist ->
                     val statusId =
@@ -58,67 +65,11 @@ internal class DesktopPlaylistImportExecutor(
                         )
 
                     try {
-                        val tracks =
-                            playlist.tracks.map {
-                                PlaylistImportManager.CsvTrack(
-                                    it.title,
-                                    it.artist,
-                                    null,
-                                    album = it.album,
-                                    durationSeconds = it.durationSeconds,
-                                )
-                            }
-                        // Signed-out batches have no YouTube Music account to create playlists in.
-                        val batchDestination = if (AuthState.isSignedIn) Destination.NewSynced else Destination.NewLocal
-                        val matches =
-                            playlistManager.resolveImportTracks(
-                                tracks,
-                                batchDestination,
-                                provider,
-                            ) { resolved, total, _ ->
-                                PlaylistImportStatusManager.updateProgress(
-                                    statusId,
-                                    ImportProgressState.ResolvingTracks(
-                                        resolved = resolved,
-                                        total = total,
-                                        currentTrackTitle = tracks.getOrNull(resolved)?.title.orEmpty(),
-                                        currentTrackArtist = tracks.getOrNull(resolved)?.artist.orEmpty(),
-                                    ),
-                                )
-                            }
-                        check(matches.isNotEmpty()) { noMatchedSongs }
-
-                        PlaylistImportStatusManager.updateProgress(
-                            statusId,
-                            ImportProgressState.SavingToLibrary(0, matches.size),
-                        )
-                        val result =
-                            playlistManager
-                                .importResolvedTracks(
-                                    playlist.name,
-                                    matches,
-                                    batchDestination,
-                                    provider,
-                                    coverUrl = playlist.image,
-                                ) { imported, total, _ ->
-                                    PlaylistImportStatusManager.updateProgress(
-                                        statusId,
-                                        ImportProgressState.SavingToLibrary(imported, total),
-                                    )
-                                }.getOrThrow()
+                        val completed = importPlaylist(statusId, playlist, batchDestination, playlist.name, session)
+                        unresolvedSongs += completed.unresolvedTracks.size
+                        importedSongs += completed.importedTracks
                         importedPlaylists++
-                        importedSongs += result.importedSongCount
-                        PlaylistImportStatusManager.complete(
-                            statusId,
-                            ImportProgressState.Completed(
-                                playlistTitle = playlist.name,
-                                totalSourceTracks = playlist.tracks.size,
-                                resolvedTracks = matches.size,
-                                importedTracks = result.importedSongCount,
-                                destinationName = playlist.name,
-                                unresolvedTracks = UnifiedPlaylistImporter.unresolvedTracks(tracks, matches),
-                            ),
-                        )
+                        searchLimited = searchLimited || completed.searchLimited
                     } catch (error: CancellationException) {
                         PlaylistImportStatusManager.finishCancellation(statusId, error)
                         throw error
@@ -128,16 +79,18 @@ internal class DesktopPlaylistImportExecutor(
                         )
                         (error as? PlaylistImportManager.IncompleteImportException)?.let {
                             importedSongs += it.importedSongCount
+                            unresolvedSongs += it.unresolvedCount
                         }
                         PlaylistImportStatusManager.fail(
                             statusId,
                             ImportProgressState.Failed(importFailureMessage(error)),
                         )
                         failedPlaylists++
+                        searchLimited = searchLimited || (error as? ImportException)?.errorKey == ImportErrorKey.SearchLimited
                     }
                 }
                 if (importedPlaylists > 0 || importedSongs > 0) LibraryContentState.fetchLibraryData(force = true)
-                onStatus(
+                val summary =
                     when {
                         importedPlaylists == sourcePlaylists.size -> {
                             formatResource(importedAll, importedPlaylists, importedSongs)
@@ -149,6 +102,18 @@ internal class DesktopPlaylistImportExecutor(
 
                         else -> {
                             importedNone
+                        }
+                    }
+                onStatus(
+                    buildString {
+                        append(summary)
+                        if (unresolvedSongs > 0) {
+                            append('\n')
+                            append(getPluralString(Res.plurals.import_unresolved_songs, unresolvedSongs, unresolvedSongs))
+                        }
+                        if (searchLimited) {
+                            append('\n')
+                            append(getString(Res.string.import_error_search_limited))
                         }
                     },
                 )
@@ -169,6 +134,7 @@ internal class DesktopPlaylistImportExecutor(
         name: String,
     ) {
         val source = sourcePlaylists.singleOrNull() ?: return
+        val session = playlistManager.importSession()
         onDismissRequest()
         AppState.scope.launch {
             if (!SpotifyImportOperationGate.tryStart()) return@launch
@@ -179,62 +145,29 @@ internal class DesktopPlaylistImportExecutor(
                     job = currentCoroutineContext()[Job],
                 )
             try {
-                val tracks =
-                    source.tracks.map {
-                        PlaylistImportManager.CsvTrack(it.title, it.artist, null, album = it.album, durationSeconds = it.durationSeconds)
-                    }
                 val destinationName =
                     when (destination) {
                         Destination.Favorites -> getString(Res.string.favorites)
                         is Destination.EXISTING -> destination.playlist.name
                         else -> name
                     }
-                val matches =
-                    playlistManager.resolveImportTracks(tracks, destination, provider) { resolved, total, _ ->
-                        PlaylistImportStatusManager.updateProgress(
-                            statusId,
-                            ImportProgressState.ResolvingTracks(
-                                resolved = resolved,
-                                total = total,
-                                currentTrackTitle = tracks.getOrNull(resolved)?.title.orEmpty(),
-                                currentTrackArtist = tracks.getOrNull(resolved)?.artist.orEmpty(),
-                            ),
-                        )
-                    }
-                check(matches.isNotEmpty()) { noMatchedSongs }
-                PlaylistImportStatusManager.updateProgress(
-                    statusId,
-                    ImportProgressState.SavingToLibrary(0, matches.size),
-                )
-                val result =
-                    playlistManager
-                        .importResolvedTracks(destinationName, matches, destination, provider) { imported, total, _ ->
-                            PlaylistImportStatusManager.updateProgress(
-                                statusId,
-                                ImportProgressState.SavingToLibrary(imported, total),
-                            )
-                        }.getOrThrow()
+                val completed = importPlaylist(statusId, source, destination, destinationName, session)
+                val importedSongs = completed.importedTracks
                 LibraryContentState.fetchLibraryData(force = true)
-                PlaylistImportStatusManager.complete(
-                    statusId,
-                    ImportProgressState.Completed(
-                        playlistTitle = source.name,
-                        totalSourceTracks = source.tracks.size,
-                        resolvedTracks = matches.size,
-                        importedTracks = result.importedSongCount,
-                        destinationName = destinationName,
-                        unresolvedTracks = UnifiedPlaylistImporter.unresolvedTracks(tracks, matches),
-                    ),
-                )
                 onStatus(
-                    if (result.importedSongCount == 0) {
+                    if (completed.unresolvedTracks.isNotEmpty()) {
+                        val partial =
+                            getString(
+                                Res.string.import_notification_partial,
+                                importedSongs,
+                                destinationName,
+                                completed.unresolvedTracks.size,
+                            )
+                        if (completed.searchLimited) partial + "\n" + getString(Res.string.import_error_search_limited) else partial
+                    } else if (importedSongs == 0) {
                         allAlreadyInDestination
                     } else {
-                        getPluralString(
-                            Res.plurals.playlist_import_success,
-                            result.importedSongCount,
-                            result.importedSongCount,
-                        )
+                        getPluralString(Res.plurals.playlist_import_success, importedSongs, importedSongs)
                     },
                 )
             } catch (error: CancellationException) {
@@ -255,9 +188,29 @@ internal class DesktopPlaylistImportExecutor(
         }
     }
 
+    private suspend fun importPlaylist(
+        statusId: String,
+        source: SpotifyImportManager.LoadedPlaylist,
+        destination: Destination,
+        destinationName: String,
+        session: PlaybackTrackingSession,
+    ): ImportProgressState.Completed =
+        UnifiedPlaylistImporter
+            .executeImport(
+                manager = playlistManager,
+                title = destinationName,
+                tracks = source.tracks.map(SpotifyImportManager.ImportTrack::toCsvTrack),
+                destination = destination,
+                provider = provider,
+                coverUrl = source.image,
+                session = session,
+            ) { state ->
+                PlaylistImportStatusManager.updateProgress(statusId, state)
+            }.getOrThrow()
+
     private suspend fun importFailureMessage(error: Exception): String =
-        if (error is ImportException && error.errorKey == ImportErrorKey.ResolutionFailed) {
-            getString(Res.string.import_error_resolution_failed)
+        if (error is ImportException || error is PlaylistImportManager.IncompleteImportException) {
+            importErrorMessage(error)
         } else {
             error.message ?: importFailed
         }

@@ -27,6 +27,7 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -37,12 +38,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
@@ -59,7 +64,6 @@ import com.metrolist.android.locale.AppLocale
 import com.metrolist.android.onboarding.OnboardingDestination
 import com.metrolist.android.onboarding.OnboardingScreen
 import com.metrolist.android.playback.PlayerConnection
-import com.metrolist.android.playback.playbackAudioQuality
 import com.metrolist.android.playback.prefetchIncomingAudio
 import com.metrolist.android.playback.resolveIncomingPlaybackSong
 import com.metrolist.android.playback.toAndroidContentHints
@@ -68,10 +72,12 @@ import com.metrolist.android.ui.MetrolistApp
 import com.metrolist.android.ui.screens.settings.DiscordLoginFlow
 import com.metrolist.android.ui.theme.MetrolistTheme
 import com.metrolist.android.ui.toIncomingDestination
+import com.metrolist.android.utils.AndroidSystemAccessibility
 import com.metrolist.android.utils.CrashHandler
 import com.metrolist.android.utils.isAndroidTv
 import com.metrolist.innertubex.extraction.TokenProvider
 import com.metrolist.shared.model.SongItem
+import com.metrolist.shared.playback.playbackAudioQuality
 import com.metrolist.shared.settings.LibraryFilterType
 import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.defaultOpenTabRoot
@@ -81,8 +87,10 @@ import com.metrolist.shared.state.applyContentRegion
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.LocalDecorativeAnimationInterval
 import com.metrolist.shared.ui.components.LocalVisualWorkActive
+import com.metrolist.shared.ui.theme.AppMotionDurationScale
 import com.metrolist.shared.ui.theme.appearanceDensity
-import com.metrolist.shared.youtube.playback.AndroidTokenProvider
+import com.metrolist.shared.ui.utils.derivedInset
+import com.metrolist.shared.utils.SystemLocale
 import com.metrolist.shared.youtube.playback.PlaybackNetworkStateStore
 import com.metrolist.shared.youtube.playback.StreamResolver
 import kotlinx.coroutines.CancellationException
@@ -177,7 +185,7 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
         lifecycleScope.launch {
-            recovery.report.collect { id -> if (id != null) showStartupRecovery() }
+            recovery.failure.collect { failure -> if (failure != null) showStartupRecovery() }
         }
         recovery.run { initializeActivity(savedInstanceState) }
     }
@@ -188,8 +196,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showStartupRecovery() {
-        val id = (application as App).recovery.claimReport(window.decorView.hasWindowFocus()) ?: return
-        CrashHandler.launch(this, id, terminateAfterHandoff = true)
+        when (val failure = (application as App).recovery.claimFailure(window.decorView.hasWindowFocus())) {
+            null -> return
+            is StartupRecovery.Failure.Report -> CrashHandler.launch(this, failure.id, terminateAfterHandoff = true)
+            StartupRecovery.Failure.StorageFull -> CrashHandler.launchStorageFull(this)
+        }
         finish()
     }
 
@@ -201,6 +212,9 @@ class MainActivity : ComponentActivity() {
         val pendingIntent =
             if (savedInstanceState?.containsKey("incomingIntent") == true) {
                 savedInstanceState.getParcelable<Intent>("incomingIntent")
+            } else if (intent.isRecognitionRelaunchedFromHistory()) {
+                // Recents replays the intent that first opened the task, which would turn the microphone on again.
+                null
             } else {
                 intent
             }
@@ -239,6 +253,12 @@ class MainActivity : ComponentActivity() {
                 }
                 consumeDiscordCallback(intent)
                 app.restoreDeviceConnectIfEnabled()
+                // Applied before setContent; MetrolistApp only follows later changes.
+                GlobalYouTube.applyContentRegion(
+                    contentCountry = Settings.shared.contentCountry,
+                    contentLanguage = Settings.shared.contentLanguage,
+                    systemLocale = SystemLocale.current,
+                )
                 prepareIncomingPlayback()
                 showContent()
             }
@@ -248,13 +268,8 @@ class MainActivity : ComponentActivity() {
     private fun prepareIncomingPlayback() {
         if (!(application as App).onboardingManager.isComplete) return
         val destination = incomingIntentState.value?.toIncomingDestination() as? IncomingDestination.PlayVideo ?: return
-        GlobalYouTube.applyContentRegion(
-            contentCountry = Settings.shared.contentCountry,
-            contentLanguage = Settings.shared.contentLanguage,
-            systemLocale = AppLocale.systemLocale(this),
-        )
         lifecycleScope.launch {
-            (get<TokenProvider>() as? AndroidTokenProvider)?.prewarm()
+            get<TokenProvider>().prewarm()
         }
         get<PlayerConnection>().ensureConnected()
         incomingPlaybackSong =
@@ -288,18 +303,25 @@ class MainActivity : ComponentActivity() {
         if (navigationRestoration.shouldResetLibraryFilter(Settings.shared.defaultOpenTab)) {
             Settings.shared.libraryFilter = LibraryFilterType.DEFAULT
         }
-        setContent {
+        AndroidSystemAccessibility.start(this)
+        // Dialogs and popups inherit this recomposer, so its duration scale reaches every animation in the app.
+        val recomposer = window.decorView.createLifecycleAwareWindowRecomposer(AppMotionDurationScale, lifecycle)
+        setContent(recomposer) {
             val refreshRateMode = Settings.shared.androidRefreshRateMode
             LaunchedEffect(refreshRateMode) {
                 this@MainActivity.applyRefreshRatePreference(refreshRateMode)
             }
-            val systemDensity = LocalDensity.current
+            val systemDensity = rememberTextScaledDensity()
             val windowSize = LocalWindowInfo.current.containerDpSize
-            val safeInsets = WindowInsets.navigationBars.union(WindowInsets.displayCutout)
+            val navigationBars = WindowInsets.navigationBars
+            val displayCutout = WindowInsets.displayCutout
             val direction = LocalLayoutDirection.current
-            val contentWidth =
-                windowSize.width.value -
-                    (safeInsets.getLeft(systemDensity, direction) + safeInsets.getRight(systemDensity, direction)) / systemDensity.density
+            val horizontalInsets =
+                derivedInset(navigationBars, displayCutout, direction) {
+                    val safeInsets = navigationBars.union(displayCutout)
+                    safeInsets.getLeft(this, direction) + safeInsets.getRight(this, direction)
+                }
+            val contentWidth = windowSize.width.value - horizontalInsets / systemDensity.density
             val density =
                 appearanceDensity(
                     systemDensity = systemDensity,
@@ -418,6 +440,26 @@ class MainActivity : ComponentActivity() {
         if (DiscordLoginFlow.handleCallback(callback) && intent === callback) {
             incomingIntentState.value = null
             setIntent(Intent(this, MainActivity::class.java))
+        }
+    }
+}
+
+private fun Intent.isRecognitionRelaunchedFromHistory(): Boolean =
+    action == MainActivity.ACTION_RECOGNITION && (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+
+/** The window's density with at least the text size chosen in the app, scaled the way Android scales large text. */
+@Composable
+private fun rememberTextScaledDensity(): Density {
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val fontScale = Settings.shared.textScale(density.fontScale)
+    return remember(context, configuration, density, fontScale) {
+        if (fontScale == density.fontScale) {
+            density
+        } else {
+            val scaled = Configuration(configuration).apply { this.fontScale = fontScale }
+            Density(context.createConfigurationContext(scaled))
         }
     }
 }

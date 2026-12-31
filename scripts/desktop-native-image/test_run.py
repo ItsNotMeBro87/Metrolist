@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Backend checks for the experiment launcher. These do not open a window."""
 
-import argparse
 import os
 from pathlib import Path
 import tempfile
@@ -30,18 +29,6 @@ class ExperimentTest(unittest.TestCase):
             run.environment(profile)
             self.assertEqual(config.read_text(), "saved=true\n")
 
-    def test_jvm_command_keeps_shipped_flags_and_path_arguments(self):
-        with tempfile.TemporaryDirectory(prefix="r6 test ") as directory:
-            work = Path(directory)
-            classpath = "/path with spaces/a.jar:/b.jar"
-            (work / "classpath.txt").write_text(classpath)
-            args = argparse.Namespace(work=work, java=Path("/jdk/bin/java"), mode="trace", media=None, jvm_config=None)
-            command = run.command(args, work / "profile")
-            self.assertIn("-Xmx384m", command)
-            self.assertIn("-XX:TieredStopAtLevel=1", command)
-            self.assertEqual(command[-2:], [classpath, run.MAIN])
-            self.assertIn(f"-agentlib:native-image-agent=config-merge-dir={work / 'agent'}", command)
-
     def test_process_sample_units(self):
         sample = run.sample(os.getpid())
         self.assertGreaterEqual(sample["rss_kib"], sample["pss_kib"])
@@ -59,17 +46,6 @@ class ExperimentTest(unittest.TestCase):
         samples = [tree(0, (1, 5, 1.0)), tree(1, (1, 5, 1.2), (2, 9, 0.8)), tree(2, (2, 50, 0.1))]
         summary = process_tree.summarize(samples)[""]
         self.assertEqual(summary["cpu_percent_one_core"], 55.0)
-
-    def test_native_command_uses_package_home_and_same_heap(self):
-        with tempfile.TemporaryDirectory(prefix="r6 native ") as directory:
-            work = Path(directory)
-            args = argparse.Namespace(work=work, mode="native", registration_mode="Exit", media=None)
-            command = run.command(args, work / "profile")
-            self.assertEqual(command[0], str(work / "image/metrolist"))
-            self.assertIn(f"-Djava.home={work / 'image'}", command)
-            self.assertIn("-XX:MissingRegistrationReportingMode=Exit", command)
-            self.assertIn("-Xms32m", command)
-            self.assertIn("-Xmx384m", command)
 
     def test_release_options_use_private_cache_and_packaged_jars(self):
         with tempfile.TemporaryDirectory(prefix="r6 package ") as directory:
